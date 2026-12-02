@@ -232,12 +232,6 @@ pub(crate) struct RenderCompiled {
     stages: Vec<Module>,
     /// The fixed-function state every `VkPipeline` of the content takes.
     fixed: Fixed,
-    /// The create flags every `VkPipeline` of the content takes: the feedback loop's colour flag
-    /// where device creation enabled the attachment feedback loop (`Core::feedback_loop`), and
-    /// none otherwise. A state is made before any draw binds its textures, and which texture a
-    /// draw binds decides whether it reads an attachment of its pass, so every pipeline takes it;
-    /// a draw that reads none is valid with it.
-    pub(crate) flags: vk::PipelineCreateFlags,
     /// The content's main `VkPipeline`: the triangle class's, or a post-tessellation vertex
     /// function's patch class's, its only class, at the default [`Raster`].
     primary: Main,
@@ -1283,10 +1277,6 @@ impl RenderCompiled {
             core: Arc::clone(core),
             stages,
             fixed: Fixed::of(&pipeline),
-            flags: match core.feedback_loop {
-                true => vk::PipelineCreateFlags::COLOR_ATTACHMENT_FEEDBACK_LOOP_EXT,
-                false => vk::PipelineCreateFlags::empty(),
-            },
             primary: Main::default(),
             named: named.map(|list| (list, Main::default())),
             later: Mutex::new(Vec::new()),
@@ -1523,6 +1513,11 @@ impl RenderCompiled {
                     .discard
                     .then_some(vk::DynamicState::RASTERIZER_DISCARD_ENABLE),
             )
+            .chain(
+                core.feedback_loop
+                    .as_ref()
+                    .map(|_| vk::DynamicState::ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT),
+            )
             .collect();
         let dynamic_states = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states);
         let mut rendering = vk::PipelineRenderingCreateInfo::default()
@@ -1530,7 +1525,6 @@ impl RenderCompiled {
             .depth_attachment_format(fixed.depth)
             .stencil_attachment_format(fixed.stencil);
         let mut info = vk::GraphicsPipelineCreateInfo::default()
-            .flags(self.flags)
             .push_next(&mut rendering)
             .stages(&stages)
             .vertex_input_state(&vertex_input)

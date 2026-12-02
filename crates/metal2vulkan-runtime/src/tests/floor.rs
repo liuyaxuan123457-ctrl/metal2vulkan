@@ -1834,12 +1834,8 @@ fn a_run_time_texel_offset_is_the_sample_s_operand_where_maintenance8_is_reporte
     assert_eq!(answer(&device), (true, true, true, true, true));
 }
 
-/// A device reads attachments where its descriptor limits hold the sampled-texture array's second
-/// elements: through the attachment feedback loop where it lists
-/// `VK_EXT_attachment_feedback_loop_layout` and reports its feature, which device creation then
-/// enables, with no other extension (its dynamic state is never enabled, listed or not), and
-/// through a copy of the image where it does not, enabling neither. A device without the room
-/// reads no attachment, whatever it reports.
+/// Attachment reads require room in the descriptor arrays. Native feedback also requires
+/// both extensions and both features; otherwise reads use the shadow.
 #[test]
 fn the_attachment_reads_take_the_feedback_loop_where_reported_and_a_copy_elsewhere() {
     let roomy = |device: &mut Queried| {
@@ -1875,10 +1871,15 @@ fn the_attachment_reads_take_the_feedback_loop_where_reported_and_a_copy_elsewhe
     let mut device = at_the_floor();
     assert_eq!(answer(&device), (false, false, 0, 0), "at the floor");
     looped(&mut device);
+    device.extensions.push(dynamic.to_owned());
+    device
+        .features
+        .feedback_dynamic
+        .attachment_feedback_loop_dynamic_state = vk::TRUE;
     assert_eq!(
         answer(&device),
         (false, false, 0, 0),
-        "no room, the loop reported"
+        "no room, both features reported"
     );
     let mut device = at_the_floor();
     roomy(&mut device);
@@ -1900,15 +1901,23 @@ fn the_attachment_reads_take_the_feedback_loop_where_reported_and_a_copy_elsewhe
     looped(&mut device);
     assert_eq!(
         answer(&device),
-        (true, true, 1, 1),
-        "room and the layout extension alone: the loop"
+        (true, false, 0, 0),
+        "room and the layout extension alone: the copy"
     );
     device.extensions.push(dynamic.to_owned());
-    let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
-    assert!(capabilities.feedback_loop);
-    assert!(
-        !capabilities.extensions.contains(&dynamic),
-        "the loop's dynamic state is never enabled"
+    assert_eq!(
+        answer(&device),
+        (true, false, 0, 0),
+        "room and both extensions but no dynamic feature: the copy"
+    );
+    device
+        .features
+        .feedback_dynamic
+        .attachment_feedback_loop_dynamic_state = vk::TRUE;
+    assert_eq!(
+        answer(&device),
+        (true, true, 2, 2),
+        "room and both features reported: the loop"
     );
 }
 
@@ -2306,6 +2315,7 @@ fn every_device_the_loader_lists_is_above_the_floor() {
             mut robustness2,
             mut portability,
             mut feedback_loop,
+            mut feedback_dynamic,
             mut divisor,
             mut border_swizzle,
             mut linear_attachment,
@@ -2343,7 +2353,9 @@ fn every_device_the_loader_lists_is_above_the_floor() {
             features = features.push_next(&mut portability);
         }
         if capabilities.feedback_loop {
-            features = features.push_next(&mut feedback_loop);
+            features = features
+                .push_next(&mut feedback_loop)
+                .push_next(&mut feedback_dynamic);
         }
         if enabled(ash::khr::vertex_attribute_divisor::NAME)
             || enabled(ash::ext::vertex_attribute_divisor::NAME)

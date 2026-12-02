@@ -4710,10 +4710,8 @@ cache is answered compile-required on both.
   from the layout the pass renders it in, the rest from home), and the rendering begins again
   with the attachment in that layout; the pass's second barrier moves the whole image home. Until then every draw of the
   pass reads the image's textures through their second elements (Set 1), a texture that reaches
-  no rendered level among them. Every render pipeline is made with the feedback loop's colour
-  flag (`VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT`), which lets a draw read an
-  attachment in the feedback layout and asks nothing of a draw that reads none, so no draw records
-  a state for the loop. Each draw that
+  no rendered level among them. Render pipelines declare `VK_DYNAMIC_STATE_ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT`;
+  the encoder enables color feedback while an attachment is in the feedback layout. Each draw that
   reads an attachment through the loop, through a texture or by a fetch (below), counts in
   `Metrics::attachment_loop_reads`, its barriers in `Metrics::barriers`.
 - Through a copy, on a device without the feedback loop, and for a surface plane whose image took
@@ -5087,9 +5085,8 @@ cache is answered compile-required on both.
   same draws into a target of render-target usage alone take the same time either way. The loop's
   flag on every render pipeline costs no time measured there (m3-max-72033) or on RADV
   (m3-max-72020).
-- On a device that does not report `attachmentFeedbackLoopLayout` (expected of the UHD 630
-  among the lab's, Windows driver 101.2145: no public report of that card on Windows lists
-  `VK_EXT_attachment_feedback_loop_layout`), a draw reads an attachment through a copy into the image's shadow, which Metal does not make: at
+- On a device without the feedback layout or its dynamic state, a draw reads an attachment
+  through a copy into the image's shadow, which Metal does not make: at
   the pass's first draw that reads the image, at the first after a memory barrier after draws,
   and where a draw reads what the shadow does not hold, the rendering ended and begun again
   around the copies and their two barriers; where the draw is the pass's first and reads only
@@ -5496,7 +5493,8 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
 | `VK_EXT_shader_stencil_export` | device, where listed | a fragment function's `[[stencil]]` output as the fragment's stencil reference (`FragStencilRefEXT`); a device without it draws the output by bits (the known gaps); RADV, ANV, lavapipe, KosmicKrisp and the UHD 630's Windows driver list it, NVIDIA's 615 and 620 drivers do not |
 | `VK_KHR_portability_enumeration` | instance, where offered | listing portability devices, each checked against the floor as any other |
 | `VK_KHR_portability_subset` | device, where listed | Vulkan requires it enabled where a device lists it; the device is asked for the portability features below |
-| `VK_EXT_attachment_feedback_loop_layout` | device, with the feedback loop | a draw's read of an attachment of its own pass through a texture, in the feedback layout, with the colour flag every render pipeline takes (below) |
+| `VK_EXT_attachment_feedback_loop_layout` | device, with the feedback loop | a draw's read of an attachment of its own pass through a texture in the feedback layout |
+| `VK_EXT_attachment_feedback_loop_dynamic_state` | device, with the feedback loop | enables feedback for the color aspect while an attachment is in the feedback layout |
 | `VK_KHR_vertex_attribute_divisor` | device, where listed | a vertex layout stepped per instance at a rate above 1, through the step-rate feature below |
 | `VK_EXT_vertex_attribute_divisor` | device, where listed | the same, on a device that lists only this extension, which the KHR was promoted from with the same feature and pipeline structures |
 | `VK_EXT_external_memory_host` | device, where listed | importing host memory by its address (`Device::import_host_memory`) |
@@ -5840,16 +5838,14 @@ second elements beside the floor's arrays: 65,536 sampled images more than the l
 `maxUpdateAfterBindDescriptorsInAllPools`); a device without them refuses such a draw
 (`Gap::Draw` of `DrawKind::AttachmentRead`), and is otherwise the same
 (`floor::Capabilities::attachment_reads`). The draw reads through the attachment feedback loop
-where the device also lists the extension marked "with the feedback loop" above and reports the
-feature below, which device creation then enables, and neither otherwise
-(`floor::Capabilities::feedback_loop`). A device that reads attachments without them reads
-through a copy of the image into its shadow (Render encoders), a known gap. AMD's Windows driver
-is expected to take the loop, not verified in the lab (public reports of it list
-`VK_EXT_attachment_feedback_loop_layout` from 2.0.250 on).
+where the device lists both extensions marked "with the feedback loop" and reports both features
+below (`floor::Capabilities::feedback_loop`). A device without these capabilities reads through
+a copy of the image into its shadow (Render encoders), a known gap.
 
 | Attachment-read feature | Structure | Used for |
 |---|---|---|
 | `attachmentFeedbackLoopLayout` | `VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT` | the feedback layout and usage |
+| `attachmentFeedbackLoopDynamicState` | `VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT` | enables feedback for the color aspect at draw time |
 
 ### Bound kernel buffers
 

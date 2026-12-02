@@ -269,10 +269,8 @@ pub(crate) struct Core {
     pub(crate) ticks: Ticks,
     /// `VK_EXT_calibrated_timestamps`, the floor's: the GPU's clock read with the host's.
     pub(crate) calibrated: ash::ext::calibrated_timestamps::Device,
-    /// Device creation enabled the attachment feedback loop (`floor::Capabilities::feedback_loop`):
-    /// every render pipeline takes its colour flag, and a draw reads an attachment of its pass
-    /// with the image in the feedback layout.
-    pub(crate) feedback_loop: bool,
+    /// Device entry points for dynamic attachment feedback (`floor::Capabilities::feedback_loop`).
+    pub(crate) feedback_loop: Option<ash::ext::attachment_feedback_loop_dynamic_state::Device>,
     /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
     /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
     pub(crate) fault: Option<ash::ext::device_fault::Device>,
@@ -599,6 +597,7 @@ impl Device {
             mut robustness2,
             mut portability,
             mut feedback_loop,
+            mut feedback_dynamic,
             mut divisor,
             mut border_swizzle,
             mut linear_attachment,
@@ -653,7 +652,9 @@ impl Device {
             features = features.push_next(&mut portability);
         }
         if capabilities.feedback_loop {
-            features = features.push_next(&mut feedback_loop);
+            features = features
+                .push_next(&mut feedback_loop)
+                .push_next(&mut feedback_dynamic);
         }
         if enabled(ash::khr::vertex_attribute_divisor::NAME)
             || enabled(ash::ext::vertex_attribute_divisor::NAME)
@@ -843,6 +844,9 @@ impl Device {
             alignment,
         );
         let submit_calls = Arc::new(SubmitCalls::new(counters.clone()));
+        let feedback_loop = capabilities.feedback_loop.then(|| {
+            ash::ext::attachment_feedback_loop_dynamic_state::Device::new(vk_instance, &device)
+        });
         let live = instance.teardowns().live();
         let core = Arc::new(Core {
             instance,
@@ -859,7 +863,7 @@ impl Device {
             counters,
             ticks,
             calibrated,
-            feedback_loop: capabilities.feedback_loop,
+            feedback_loop,
             fault,
             indirect,
             attachment_reads: capabilities.attachment_reads,

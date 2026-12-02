@@ -2902,7 +2902,7 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
             (device.grant_indices(IndexClass::Texture, 4096, 4))
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
             let reads = device.core().attachment_reads;
-            let looped = device.core().feedback_loop;
+            let looped = device.core().feedback_loop.is_some();
             let plain = state(name, &device, &plain);
             let mut buffers = Buffers::new(&device);
             // Three triangles over the whole target, their colors none, blue and green.
@@ -3065,41 +3065,22 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
         });
     }
 
-    /// Where device creation enabled the attachment feedback loop, every render pipeline takes the
-    /// loop's colour flag, `VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT`: that of a
-    /// fragment function that reads no texture as much as that of one that reads its pass's
-    /// attachment through one, since a state is made before any draw binds its textures. A
-    /// device without the loop makes them with no flag. Then, through the loop, a pass draws with
-    /// both after the first reads the attachment, and the second writes it: every pixel is the
-    /// second's.
+    /// A draw can sample its attachment with dynamic feedback enabled. The following draw can
+    /// bind a different pipeline and write to the same attachment in the feedback layout.
     #[test]
-    fn every_device_makes_every_render_pipeline_with_the_loop_s_flag_where_it_has_the_loop() {
-        use ash::vk;
+    fn a_draw_reads_an_attachment_with_dynamic_feedback() {
         let Some(library) = examples() else {
             return;
         };
         let plain = descriptor(&library, "colored_fragment", PixelFormat::RGBA8Unorm);
         let own = descriptor(&library, "own_pixel_fragment", PixelFormat::RGBA8Unorm);
-        each_device("loop_flags", |name, _, device| {
-            let looped = device.core().feedback_loop;
-            let want = match looped {
-                true => vk::PipelineCreateFlags::COLOR_ATTACHMENT_FEEDBACK_LOOP_EXT,
-                false => vk::PipelineCreateFlags::empty(),
-            };
-            let plain = state(name, &device, &plain);
-            let reading = state(name, &device, &own);
-            for (what, state) in [("reading no texture", &plain), ("reading one", &reading)] {
-                // Raw: ash's flag types are not `Debug` under the features the runtime takes.
-                assert_eq!(
-                    state.inner.compiled.flags.as_raw(),
-                    want.as_raw(),
-                    "{name}: a state's pipelines {what}, the loop {looped}"
-                );
-            }
-            if !looped {
-                println!("{name}: no feedback loop; every render pipeline made with no flag");
+        each_device("dynamic_feedback", |name, _, device| {
+            if device.core().feedback_loop.is_none() {
+                println!("{name}: no dynamic attachment feedback support");
                 return;
             }
+            let plain = state(name, &device, &plain);
+            let reading = state(name, &device, &own);
             (device.grant_indices(IndexClass::Texture, 4096, 4))
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
             let mut buffers = Buffers::new(&device);
@@ -3147,7 +3128,7 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
                 want,
                 "{name}: every pixel the second draw's blue"
             );
-            println!("{name}: every render pipeline made with the loop's colour flag");
+            println!("{name}: the feedback layout survived a pipeline change");
         });
     }
 
@@ -3170,7 +3151,7 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
             }
             (device.grant_indices(IndexClass::Texture, 4096, 4))
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
-            let looped = device.core().feedback_loop;
+            let looped = device.core().feedback_loop.is_some();
             let plain = state(name, &device, &plain);
             let reading = state(name, &device, &own);
             let mut buffers = Buffers::new(&device);
@@ -3258,7 +3239,7 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
                 println!("{name}: no attachment reads");
                 return;
             }
-            let looped = device.core().feedback_loop;
+            let looped = device.core().feedback_loop.is_some();
             let counters = device.counters();
             let before = counters.metrics();
             for (class, first) in [(IndexClass::Texture, 4096), (IndexClass::Sampler, 1)] {

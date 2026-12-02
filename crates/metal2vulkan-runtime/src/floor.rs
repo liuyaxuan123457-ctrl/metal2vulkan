@@ -134,14 +134,14 @@ const _: () = {
     assert!(offset_of!(Maintenance8Features, maintenance8) == 16);
 };
 
-/// The device extension of the attachment feedback loop (`VK_EXT_attachment_feedback_loop_layout`),
-/// through which a draw reads, through a texture, an attachment its own pass renders (Metal's
-/// texture read of a render target): its layout, its image usage and its pipeline flag, which every
-/// render pipeline takes. Device creation enables it, with its feature, where the device reads
-/// attachments (`Capabilities::attachment_reads`), lists it and reports the feature, and not
-/// otherwise. A device that reads attachments without it reads through a copy of the image
-/// (`Capabilities::feedback_loop`).
-pub const ATTACHMENT_READ_EXTENSIONS: &[&CStr] = &[ash::ext::attachment_feedback_loop_layout::NAME];
+/// The device extensions for reading an attachment of the current pass in the feedback layout,
+/// with feedback enabled dynamically for its color aspect. Device creation enables both
+/// extensions and both features where the device reads attachments and supports them.
+/// Otherwise, attachment reads use the image's shadow (`Capabilities::feedback_loop`).
+pub const ATTACHMENT_READ_EXTENSIONS: &[&CStr] = &[
+    ash::ext::attachment_feedback_loop_layout::NAME,
+    ash::ext::attachment_feedback_loop_dynamic_state::NAME,
+];
 
 /// The device extension of a sampler's border colour through a view's component mapping
 /// (`VK_EXT_border_color_swizzle`), after `VK_EXT_custom_border_color`, which it requires and of
@@ -399,6 +399,8 @@ pub struct Features {
     /// `VK_EXT_attachment_feedback_loop_layout`: read where the device lists it, and enabled where
     /// the device reads attachments through the feedback loop alone.
     pub feedback_loop: vk::PhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT<'static>,
+    /// Dynamic feedback state, queried and enabled with the feedback layout when available.
+    pub feedback_dynamic: vk::PhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT<'static>,
     /// `VkPhysicalDeviceVertexAttributeDivisorFeaturesKHR`, of `VK_KHR_vertex_attribute_divisor`
     /// and `VK_EXT_vertex_attribute_divisor` (the same structure): read and enabled only where the
     /// device lists one of them, and then only the step-rate feature.
@@ -476,6 +478,9 @@ macro_rules! feature {
     };
     (@structure feedback_loop) => {
         "VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT"
+    };
+    (@structure feedback_dynamic) => {
+        "VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT"
     };
     (@structure divisor) => {
         "VkPhysicalDeviceVertexAttributeDivisorFeaturesKHR"
@@ -715,11 +720,11 @@ pub(crate) const OPTIONAL: &[Feature] = &[
     feature!(maintenance8.maintenance8 => Maintenance8),
 ];
 
-/// The feature of the attachment feedback loop ([`ATTACHMENT_READ_EXTENSIONS`]): enabled where the
-/// device reads attachments and reports it, and not otherwise; a device that reads attachments
-/// without it reads through a copy of the image.
-pub(crate) const ATTACHMENT_READS: &[Feature] =
-    &[feature!(feedback_loop.attachment_feedback_loop_layout => AttachmentFeedbackLoopLayout)];
+/// The features needed for native attachment feedback ([`ATTACHMENT_READ_EXTENSIONS`]).
+pub(crate) const ATTACHMENT_READS: &[Feature] = &[
+    feature!(feedback_loop.attachment_feedback_loop_layout => AttachmentFeedbackLoopLayout),
+    feature!(feedback_dynamic.attachment_feedback_loop_dynamic_state),
+];
 
 /// The features device creation enables where the device reports them, for Metal's per-instance
 /// step at a rate above 1, which the translator builds in one form, a binding's divisor, and
@@ -1231,6 +1236,8 @@ unsafe fn query(
         let robustness2_listed = listed(ash::ext::robustness2::NAME);
         let portability_listed = listed(ash::khr::portability_subset::NAME);
         let feedback_loop_listed = listed(ash::ext::attachment_feedback_loop_layout::NAME);
+        let feedback_dynamic_listed =
+            listed(ash::ext::attachment_feedback_loop_dynamic_state::NAME);
         let divisor_listed = listed(ash::khr::vertex_attribute_divisor::NAME)
             || listed(ash::ext::vertex_attribute_divisor::NAME);
         let border_swizzle_listed = listed(ash::ext::border_color_swizzle::NAME);
@@ -1254,6 +1261,7 @@ unsafe fn query(
             robustness2,
             portability,
             feedback_loop,
+            feedback_dynamic,
             divisor,
             border_swizzle,
             linear_attachment,
@@ -1291,6 +1299,9 @@ unsafe fn query(
         }
         if feedback_loop_listed {
             features = features.push_next(&mut *feedback_loop);
+        }
+        if feedback_dynamic_listed {
+            features = features.push_next(&mut *feedback_dynamic);
         }
         if divisor_listed {
             features = features.push_next(&mut *divisor);
@@ -1332,6 +1343,7 @@ unsafe fn query(
         robustness2.p_next = std::ptr::null_mut();
         portability.p_next = std::ptr::null_mut();
         feedback_loop.p_next = std::ptr::null_mut();
+        feedback_dynamic.p_next = std::ptr::null_mut();
         divisor.p_next = std::ptr::null_mut();
         border_swizzle.p_next = std::ptr::null_mut();
         linear_attachment.p_next = std::ptr::null_mut();
