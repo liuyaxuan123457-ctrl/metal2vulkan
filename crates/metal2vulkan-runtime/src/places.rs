@@ -1,6 +1,8 @@
 //! Places: the Private blocks the runtime places textures' images in, taken as the consumer takes
 //! blocks. A texture block holds images alone, so no buffer lies beside an optimal image in one
 //! block.
+//! When the device enables buffer address replay, the pool keeps texture allocations separate
+//! and leaves their replay flags clear. Restoring a buffer can still request its captured address.
 //!
 //! A place is a resource's bytes at a multiple of its alignment. One no longer than the class's
 //! block length ([`MemoryClass::block_len`]) is the first that fits in the blocks of that length,
