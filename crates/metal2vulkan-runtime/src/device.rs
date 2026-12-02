@@ -271,6 +271,7 @@ pub(crate) struct Core {
     pub(crate) calibrated: ash::ext::calibrated_timestamps::Device,
     /// Device entry points for dynamic attachment feedback (`floor::Capabilities::feedback_loop`).
     pub(crate) feedback_loop: Option<ash::ext::attachment_feedback_loop_dynamic_state::Device>,
+    pub(crate) capture_replay: bool,
     /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
     /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
     pub(crate) fault: Option<ash::ext::device_fault::Device>,
@@ -869,6 +870,7 @@ impl Device {
             ticks,
             calibrated,
             feedback_loop,
+            capture_replay: capabilities.buffer_device_address_capture_replay,
             fault,
             indirect,
             draw_indirect_limit: capabilities.draw_indirect_limit(options.multi_draw_indirect),
@@ -1118,6 +1120,42 @@ impl Device {
     /// recovered.
     pub fn report_loss(&self, loss: DeviceLoss) {
         complete::lose(&self.shared.core, loss);
+    }
+
+    /// Whether Vulkan `bufferDeviceAddressCaptureReplay` is enabled on this device.
+    pub fn buffer_device_address_capture_replay(&self) -> bool {
+        self.shared.core.capture_replay
+    }
+
+    /// Waits non-destructively until all in-flight GPU work has completed and retired.
+    pub fn wait_idle(&self) -> Result<(), Error> {
+        let core = &self.shared.core;
+        if core.closed() {
+            return Err(Error::Quiesced);
+        }
+        // Wait for submitted command buffers to retire on the completion thread.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while core.pool.in_flight() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // SAFETY: `device` is live and wait_idle synchronizes all host queues.
+        let _q = lock(&core.queues.runtime);
+        unsafe { core.device.device_wait_idle() }.map_err(Error::vulkan("vkDeviceWaitIdle"))?;
+        Ok(())
+    }
+
+    /// Replays a previously captured block at its exact Vulkan device address.
+    pub fn take_block_replayed(&self, capture: memory::BlockCaptureInfo) -> Result<Block, Error> {
+        let core = &self.shared.core;
+        if core.closed() {
+            return Err(Error::Quiesced);
+        }
+        let memory =
+            core.pool
+                .take_replayed(core, capture, crate::counters::Site::take(capture.class))?;
+        let info = memory.info();
+        let block = memory::Block::new(memory, Arc::clone(core));
+        Ok(Block::claim(core, info, block))
     }
 
     /// No Metal counterpart: takes a block of `class` memory of `len` bytes rounded up to 64 KiB
