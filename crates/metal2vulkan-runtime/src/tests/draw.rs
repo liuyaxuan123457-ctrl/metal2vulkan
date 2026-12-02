@@ -3065,18 +3065,18 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
         });
     }
 
-    /// A draw can sample its attachment with dynamic feedback enabled. The following draw can
+    /// A draw can sample its attachment with native feedback enabled. The following draw can
     /// bind a different pipeline and write to the same attachment in the feedback layout.
     #[test]
-    fn a_draw_reads_an_attachment_with_dynamic_feedback() {
+    fn a_draw_reads_an_attachment_across_pipeline_changes() {
         let Some(library) = examples() else {
             return;
         };
         let plain = descriptor(&library, "colored_fragment", PixelFormat::RGBA8Unorm);
         let own = descriptor(&library, "own_pixel_fragment", PixelFormat::RGBA8Unorm);
-        each_device("dynamic_feedback", |name, _, device| {
+        each_device("feedback_pipeline_change", |name, _, device| {
             if device.core().feedback_loop.is_none() {
-                println!("{name}: no dynamic attachment feedback support");
+                println!("{name}: no native attachment feedback support");
                 return;
             }
             let plain = state(name, &device, &plain);

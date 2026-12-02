@@ -34,8 +34,8 @@
 //! attachment layout, the rest from home), and the rendering begins again with the attachment in
 //! that layout; the pass's second barrier moves the whole image home. While it is there, every
 //! draw of the pass reads the image's textures through their elements in that layout
-//! (`crate::arrays`). Render pipelines declare dynamic feedback state. The encoder enables
-//! color feedback for draws while an attachment is in the feedback layout.
+//! (`crate::arrays`). Render pipelines on a device with native feedback use the
+//! static color-attachment feedback flag.
 //!
 //! What such a draw reads that an earlier draw of the pass rendered, Metal orders by a memory
 //! barrier between the two. A memory barrier after draws that wrote no memory, where the pass
@@ -3115,14 +3115,6 @@ impl RenderCommandEncoder {
                 if discards {
                     core.device.cmd_set_rasterizer_discard_enable(command, true);
                 }
-            }
-            if let Some(feedback) = &core.feedback_loop {
-                let aspects = if self.moved.is_empty() {
-                    vk::ImageAspectFlags::empty()
-                } else {
-                    vk::ImageAspectFlags::COLOR
-                };
-                (feedback.fp().cmd_set_attachment_feedback_loop_enable_ext)(command, aspects);
             }
             self.record_state(topology, restart, hidden);
             // A mode's query begins at its first draw, after what that draw ended the rendering

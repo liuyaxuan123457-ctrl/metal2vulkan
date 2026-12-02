@@ -1765,11 +1765,6 @@ impl RenderCompiled {
                     .discard
                     .then_some(vk::DynamicState::RASTERIZER_DISCARD_ENABLE),
             )
-            .chain(
-                core.feedback_loop
-                    .as_ref()
-                    .map(|_| vk::DynamicState::ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT),
-            )
             .collect();
         let dynamic_states = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states);
         let mut rendering = vk::PipelineRenderingCreateInfo::default()
@@ -1777,6 +1772,13 @@ impl RenderCompiled {
             .depth_attachment_format(fixed.depth)
             .stencil_attachment_format(fixed.stencil);
         let mut info = vk::GraphicsPipelineCreateInfo::default()
+            // The attachments a draw can sample depend on its bindings. Declare color
+            // feedback on every eligible pipeline without changing the feature gate.
+            .flags(if core.feedback_loop.is_some() {
+                vk::PipelineCreateFlags::COLOR_ATTACHMENT_FEEDBACK_LOOP_EXT
+            } else {
+                vk::PipelineCreateFlags::empty()
+            })
             .push_next(&mut rendering)
             .stages(&stages)
             .vertex_input_state(&vertex_input)
