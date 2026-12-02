@@ -155,7 +155,8 @@ pub use pixel_format_info::{PixelFormatInfo, TextureLevelInfo, TextureLevelQuery
 pub use queue::CommandQueue;
 pub use render::RenderPipelineState;
 pub use render_encoder::{
-    IndexBuffer, RenderCommandEncoder, ScissorRect, Viewport, VisibilityResultMode,
+    BatchStop, IndexBuffer, RenderCommandEncoder, ScissorRect, VertexOffsetDraw, Viewport,
+    VisibilityResultMode,
 };
 pub use sampler::SamplerState;
 pub use stage::{serve_stage, StageBreach, StageFill, StageRequest, StageSpans};

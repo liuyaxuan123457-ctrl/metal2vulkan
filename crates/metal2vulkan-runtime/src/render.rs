@@ -92,9 +92,10 @@ use metal2vulkan::cache::{Hash256, VariantKey};
 use metal2vulkan::device::EnabledCaps;
 use metal2vulkan::metal::{BindingAccess, PrimitiveTopologyClass};
 use metal2vulkan::pipeline::{
-    specialize, BufferKind, CombinedSampler, NumberedSampler, PrecisionNote, PushField, PushLoc,
-    RenderPipeline, RenderPipelineDescriptor, RenderPipelineKeys, RuntimeFact, SamplerRef,
-    SlotClass, SlotInterface, SlotRef, SpecKey, Stage, StageEntries, StageSource, VertexStride,
+    draw_table_variant, specialize, BufferKind, CombinedSampler, NumberedSampler, PrecisionNote,
+    PushField, PushLoc, RenderPipeline, RenderPipelineDescriptor, RenderPipelineKeys, RuntimeFact,
+    SamplerRef, SlotClass, SlotInterface, SlotRef, SpecKey, Stage, StageEntries, StageSource,
+    VertexStride,
 };
 use metal2vulkan::Budget;
 use std::ffi::CString;
@@ -293,6 +294,55 @@ pub(crate) struct Draws {
     pub(crate) stencil_bit: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TableSlot {
+    pub(crate) address: usize,
+    pub(crate) mask: u64,
+    pub(crate) bounds: Option<usize>,
+}
+
+impl Draws {
+    fn table_slot(&self, slot: u32) -> Option<TableSlot> {
+        let uses = self.offsets.as_ref()?.uses(VERTEX, slot);
+        if !self.buffers.contains(&(VERTEX, slot, Access::Read)) {
+            return None;
+        }
+        let (&OffsetUse::Address { at, mask }, bounds) = (match uses {
+            [address] => (address, None),
+            [address, OffsetUse::Bounds(bounds)] | [OffsetUse::Bounds(bounds), address] => {
+                (address, Some(*bounds))
+            }
+            _ => return None,
+        }) else {
+            return None;
+        };
+        (at.is_multiple_of(8) && bounds.is_none_or(|b| b.is_multiple_of(8) && b != at)).then_some(
+            TableSlot {
+                address: at,
+                mask,
+                bounds,
+            },
+        )
+    }
+}
+
+struct DrawTable {
+    words: Box<[u32]>,
+    cache: Mutex<TableCache>,
+}
+
+#[derive(Default)]
+struct TableCache {
+    rejected: u32,
+    variant: Option<TableVariant>,
+}
+
+struct TableVariant {
+    slot: u32,
+    vertex: vk::ShaderModule,
+    pipelines: Vec<(vk::PrimitiveTopology, Raster, vk::Pipeline)>,
+}
+
 /// The state Vulkan 1.3 lets a draw set, which every render `VkPipeline` takes as dynamic.
 const DYNAMIC: [vk::DynamicState; 17] = [
     vk::DynamicState::VIEWPORT_WITH_COUNT,
@@ -335,6 +385,7 @@ pub(crate) struct RenderCompiled {
     /// most 7: the triangle or patch class's three other raster states, and two of each other
     /// class.
     later: Mutex<Vec<(vk::PrimitiveTopology, Raster, vk::Pipeline)>>,
+    table: Option<DrawTable>,
     /// Whether a draw of points rasterizes them: the vertex function writes `[[point_size]]`, or
     /// the descriptor names the point class, under which Metal draws a point of a function that
     /// writes no size 1 pixel wide (the module writes `PointSize` 1.0). Under any other class
@@ -1296,6 +1347,17 @@ impl RenderCompiled {
         let (draws, (numbered, constexprs)) = draws(&pipeline, nonzero_first_instance, window)?;
         let samples = lowered.raster_sample_count;
         let mut stages = Vec::new();
+        let mut table = None;
+        let can_table = core.draw_indirect_limit() > 0
+            && !lowered.support_indirect_command_buffers
+            && !draws.patches
+            && draws.stencil_bit.is_none()
+            && !draws.writes_memory
+            && !draws.reads_unbound
+            && !draws.writes_unbound
+            && !draws.unbound_storage
+            && draws.fetched.is_empty()
+            && (0..BUFFER_SLOTS).any(|slot| draws.table_slot(slot).is_some());
         let mut notes: Vec<_> = constexpr_notes(translator.profile(), &constexprs).collect();
         for stage in &pipeline.stages {
             let mut values = Vec::new();
@@ -1350,6 +1412,12 @@ impl RenderCompiled {
                 flags,
                 subgroup_size: stage.required_subgroup_size,
             });
+            if can_table && kind == vk::ShaderStageFlags::VERTEX {
+                table = Some(DrawTable {
+                    words: words.into_boxed_slice(),
+                    cache: Mutex::default(),
+                });
+            }
             notes.extend(stage.precision_notes.iter().copied());
         }
         notes.sort_unstable();
@@ -1373,6 +1441,7 @@ impl RenderCompiled {
             primary: Main::default(),
             named: named.map(|list| (list, Main::default())),
             later: Mutex::new(Vec::new()),
+            table,
             rasterizes_points: pipeline.graphics.writes_point_size
                 || lowered.input_primitive_topology == PrimitiveTopologyClass::Point,
             notes,
@@ -1399,7 +1468,7 @@ impl RenderCompiled {
         let named = (self.named.as_ref()).map(|(list, named)| (*list, named));
         let mut failed = None;
         for (class, main) in std::iter::once(primary).chain(named) {
-            match main.make_ahead(|| self.make(class, Raster::default())) {
+            match main.make_ahead(|| self.make(class, Raster::default(), None)) {
                 Ok(Some(nanos)) => self.core.counters.finished(nanos),
                 Ok(None) => {}
                 Err(error) => failed = failed.or(Some(error)),
@@ -1438,6 +1507,92 @@ impl RenderCompiled {
         self.fixed.discard
     }
 
+    pub(crate) fn table_slot(&self, slot: u32) -> Option<TableSlot> {
+        self.table.as_ref()?;
+        self.draws.table_slot(slot)
+    }
+
+    pub(crate) fn table_pipeline(
+        &self,
+        slot: u32,
+        fields: TableSlot,
+        topology: vk::PrimitiveTopology,
+        raster: Raster,
+    ) -> Result<Option<vk::Pipeline>, Error> {
+        let Some(table) = &self.table else {
+            return Ok(None);
+        };
+        let (class, raster) = self.pipeline_key(topology, raster);
+        let mut cache = lock(&table.cache);
+        if let Some(variant) = &mut cache.variant {
+            if variant.slot != slot {
+                return Ok(None);
+            }
+            if let Some(&(.., pipeline)) = variant
+                .pipelines
+                .iter()
+                .find(|&&(c, r, _)| (c, r) == (class, raster))
+            {
+                return Ok(Some(pipeline));
+            }
+            let pipeline = self.make(class, raster, Some(variant.vertex))?;
+            variant.pipelines.push((class, raster, pipeline));
+            return Ok(Some(pipeline));
+        }
+        let bit = 1 << slot;
+        if cache.rejected & bit != 0 {
+            return Ok(None);
+        }
+        let Some(words) = draw_table_variant(
+            &table.words,
+            self.stages[VERTEX]
+                .entry
+                .to_str()
+                .expect("translator entry is UTF-8"),
+            fields.address as u32,
+            fields.bounds.map(|at| at as u32),
+        ) else {
+            cache.rejected |= bit;
+            return Ok(None);
+        };
+        let info = vk::ShaderModuleCreateInfo::default().code(&words);
+        // SAFETY: the variant preserves the module's interface and uses enabled features.
+        let vertex =
+            unsafe { self.core.device.create_shader_module(&info, None) }.map_err(|result| {
+                Error::Vulkan {
+                    call: "vkCreateShaderModule",
+                    result,
+                }
+            })?;
+        let pipeline = match self.make(class, raster, Some(vertex)) {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                // SAFETY: the module has not been published or used by another thread.
+                unsafe { self.core.device.destroy_shader_module(vertex, None) };
+                return Err(error);
+            }
+        };
+        cache.variant = Some(TableVariant {
+            slot,
+            vertex,
+            pipelines: vec![(class, raster, pipeline)],
+        });
+        Ok(Some(pipeline))
+    }
+
+    fn pipeline_key(
+        &self,
+        topology: vk::PrimitiveTopology,
+        mut raster: Raster,
+    ) -> (vk::PrimitiveTopology, Raster) {
+        let class = self.class(topology);
+        raster.lines &= matches!(
+            class,
+            vk::PrimitiveTopology::TRIANGLE_LIST | vk::PrimitiveTopology::PATCH_LIST
+        );
+        (class, raster)
+    }
+
     /// The `VkPipeline` of the content for draws of `topology`'s class, a point, line or triangle
     /// one, or for a post-tessellation vertex function's content the patch one, which the encoder
     /// draws alone with it, under `raster`, whose fill mode a line or point class does not take:
@@ -1453,19 +1608,15 @@ impl RenderCompiled {
         raster: Raster,
     ) -> Result<vk::Pipeline, Error> {
         use vk::PrimitiveTopology as T;
-        let class = self.class(topology);
+        let (class, raster) = self.pipeline_key(topology, raster);
         let polygons = matches!(class, T::TRIANGLE_LIST | T::PATCH_LIST);
-        let raster = Raster {
-            clamp: raster.clamp,
-            lines: raster.lines && polygons,
-        };
         let counters = &self.core.counters;
         if polygons && raster == Raster::default() {
-            return (self.primary).pipeline(counters, || self.make(class, raster));
+            return (self.primary).pipeline(counters, || self.make(class, raster, None));
         }
         if let Some((list, named)) = &self.named {
             if (*list, raster) == (class, Raster::default()) {
-                return named.pipeline(counters, || self.make(class, raster));
+                return named.pipeline(counters, || self.make(class, raster, None));
             }
         }
         let mut later = lock(&self.later);
@@ -1473,7 +1624,7 @@ impl RenderCompiled {
             return Ok(made);
         }
         let began = host_time();
-        let made = self.make(class, raster)?;
+        let made = self.make(class, raster, None)?;
         later.push((class, raster, made));
         let site = match (class, raster == Raster::default()) {
             (T::LINE_LIST, true) => FirstUse::Lines,
@@ -1530,13 +1681,21 @@ impl RenderCompiled {
     /// `raster`, made through the device's pipeline data, rendering dynamically into the
     /// descriptor's attachment formats. A draw sets its own topology within the class as dynamic
     /// state. A patch list takes the translator's control points per patch.
-    fn make(&self, topology: vk::PrimitiveTopology, raster: Raster) -> Result<vk::Pipeline, Error> {
+    fn make(
+        &self,
+        topology: vk::PrimitiveTopology,
+        raster: Raster,
+        vertex: Option<vk::ShaderModule>,
+    ) -> Result<vk::Pipeline, Error> {
         let core = &self.core;
         let fixed = &self.fixed;
         // A stage at the subgroup size the translator pins, as a kernel's is: one it pins none for
         // runs at the device's own size.
         let mut subgroups = subgroup_sizes(&self.stages);
-        let stages = stage_infos(&self.stages, &mut subgroups);
+        let mut stages = stage_infos(&self.stages, &mut subgroups);
+        if let Some(vertex) = vertex {
+            stages[VERTEX].module = vertex;
+        }
         let mut divided = vk::PipelineVertexInputDivisorStateCreateInfoKHR::default()
             .vertex_binding_divisors(&fixed.divisors);
         let mut vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
@@ -1636,7 +1795,15 @@ impl RenderCompiled {
             // SAFETY: the modules, the layout and the cache are the device's; each module holds
             // its constants fixed; the formats are the attachments' the translator maps for the
             // device, for the features device creation enabled.
-            unsafe { core.device.create_graphics_pipelines(cache, &[info], None) }
+            unsafe {
+                core.device
+                    .create_graphics_pipelines(cache, &[info], None)
+                    .inspect_err(|(pipelines, _)| {
+                        for &pipeline in pipelines.iter().filter(|&&p| p != vk::Pipeline::null()) {
+                            core.device.destroy_pipeline(pipeline, None);
+                        }
+                    })
+            }
         })
     }
 }
@@ -1845,6 +2012,21 @@ impl Drop for RenderCompiled {
         let later = later.iter().map(|&(.., pipeline)| pipeline);
         for pipeline in (self.primary.get().into_iter()).chain(named).chain(later) {
             (self.core.reaper).give(Job::Free(Free::Pipeline(pipeline)));
+        }
+        if let Some(variant) = self.table.as_mut().and_then(|table| {
+            table
+                .cache
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+                .variant
+                .take()
+        }) {
+            for (.., pipeline) in variant.pipelines {
+                self.core.reaper.give(Job::Free(Free::Pipeline(pipeline)));
+            }
+            self.core
+                .reaper
+                .give(Job::Free(Free::ShaderModule(variant.vertex)));
         }
         release(&self.core, &self.stages);
     }
