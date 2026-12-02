@@ -286,6 +286,20 @@ fn a_buffer_kernel_reads_each_slot_at_its_pushed_device_address() {
         assert!(a.interface.descriptors.is_empty(), "{stem}");
         assert!(!a.interface.needs_pointer_translation, "{stem}");
         assert_eq!(plan.push.argument_table_size, 0, "{stem}");
+        // The push value for each of these slots crosses a 32-bit word boundary when unbiassed.
+        // Restore that carry before handing the address to the memory operation.
+        let words = &a.module.words;
+        let mut at_word = 5;
+        let mut carries = 0;
+        while at_word < words.len() {
+            let header = words[at_word];
+            carries += usize::from(header & 0xffff == crate::spv::Op::IAddCarry as u32);
+            at_word += (header >> 16) as usize;
+        }
+        assert!(
+            carries >= at.len(),
+            "{stem}: expected a carry for each pushed slot"
+        );
         link_and_validate(&a, &p).unwrap_or_else(|e| panic!("{stem}: L3: {e}"));
         let mut push = vec![0u8; plan.push.push_range.map_or(0, |(_, end)| end as usize)];
         let mut read = Vec::new();
@@ -349,8 +363,8 @@ fn a_buffer_kernel_reads_each_slot_at_its_pushed_device_address() {
 
 /// A slot pointer used as a value under the identity domains is its Metal address, though the
 /// runtime pushes each buffer slot's address less 2^31 (`lower::access::SLOT_ADDRESS_BIAS`): two
-/// address compares add the bias back, and the loads beside them, one 4 bytes below its slot's
-/// bind address, add their offsets plus the bias to the word. The two slots lie on either side of
+/// address compares restore the address, and the loads beside them add signed displacements,
+/// including one 4 bytes below its slot's bind address. The two slots lie on either side of
 /// 2^31, so their words lie on either side of 0 and a compare of the words would answer the other
 /// way.
 #[test]

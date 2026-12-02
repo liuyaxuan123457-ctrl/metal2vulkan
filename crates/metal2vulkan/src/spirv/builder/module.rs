@@ -118,9 +118,6 @@ pub struct ModuleBuilder {
     /// The heap bytes of [`ModuleBuilder::vector_parts`]' part lists, for
     /// [`ModuleBuilder::footprint`].
     pub(super) vector_part_bytes: usize,
-    /// The value and constant each 32-bit unsigned sum of a value and a constant the lowering
-    /// noted adds (`FunctionBuilder::note_sum`). Nothing here changes the IR.
-    pub(super) sums: HashMap<Value, (Value, u32)>,
     /// How each struct the builder made holds its members, and what each extract from a struct
     /// reads (`FunctionBuilder::member_source`): every `OpCompositeConstruct` and
     /// `OpCompositeInsert` of a struct type and every `OpCompositeExtract` from one, by result.
@@ -334,7 +331,6 @@ impl ModuleBuilder {
             + map_bytes(&self.inserts)
             + map_bytes(&self.vector_parts)
             + self.vector_part_bytes
-            + map_bytes(&self.sums)
             + map_bytes(&self.structs)
             + self.struct_bytes
             + map_bytes(&self.widened16)

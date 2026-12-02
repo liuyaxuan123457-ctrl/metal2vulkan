@@ -1148,11 +1148,10 @@ for dependency in &pipeline.dependencies {
 - Under the identity domains (section 1) a buffer slot's `PushField::SlotGuestBase` is its
   address, the bound buffer's `gpuAddress` plus the bind offset (or the address of its
   `setBytes` copy, or of the consumer's nil buffer where nothing is bound), less 2^31, modulo
-  2^64. An access through the slot adds its 32-bit byte offset plus 2^31, modulo 2^32,
-  zero-extended, to that word; a pointer compare, a pulled vertex fetch and an access from the
-  word below it add the 2^31 back to read the address itself, and so does a slot pointer
-  converted to an integer or stored, which is the slot's address plus its offset. A runtime
-  writes the word so. A pointer loaded from memory (an argument buffer's pointer member, a `gpuAddress` the
+  2^64. The translator restores the address using separate low and high words with carry.
+  Loads and stores through the slot add a signed 32-bit byte displacement to the restored
+  64-bit address. Pointer comparisons and conversions also use the restored address. A runtime
+  writes the biased word. A pointer loaded from memory (an argument buffer's pointer member, a `gpuAddress` the
   program stored) and a pointer made from an integer are the device address the word holds,
   unbiased and used directly, unchecked: there is no root table, no `PushField::RootTableAddress`
   and no search. A texture's or sampler's `SlotGuestBase` is its `gpuResourceID`, unbiased. A

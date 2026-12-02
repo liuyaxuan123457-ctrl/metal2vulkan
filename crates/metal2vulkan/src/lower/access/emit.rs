@@ -338,21 +338,13 @@ fn prepare_access(
     let lowering = cx.plan.families.access.slots.get(t.slot).copied().flatten();
     let ops = WordOps::of(crate::lower::sync::memory_model::coherence(cx.plan));
     if let Some(SlotLowering::Psb { start }) = lowering {
-        // Under the identity domains a slot whose address the binder holds to an alignment is
-        // reached from that address as it is (its biased word), a leaf at an offset proven a
-        // multiple of 8 or 16 accessed at that alignment up to the address's; any other from the
-        // word below each access.
+        // Aligned slots keep their aligned leaf loads. Other slots use the word below the access.
         let aligned = cx.plan.families.access.aligned.get(&t.slot).copied();
         let a = if cx.plan.families.access.identity {
+            let address = super::pointer::slot_address(cx, fb, choice.slot)?;
             match aligned {
-                Some(held) => {
-                    let base = super::pointer::biased_slot_address(cx, fb, choice.slot)?;
-                    psb::prepare_direct(base, m, held)
-                }
-                None => {
-                    let address = super::pointer::slot_address(cx, fb, choice.slot)?;
-                    psb::prepare_at(fb, address, m)?
-                }
+                Some(held) => psb::prepare_direct(address, m, held),
+                None => psb::prepare_at(fb, address, m)?,
             }
         } else {
             let table = cx.push_field(fb, PushField::RootTableAddress)?;

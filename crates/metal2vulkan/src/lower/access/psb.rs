@@ -42,7 +42,6 @@
 //! below its argument's alignment, `LoweringInputs::word_bound_buffers`), and any other rounds
 //! down to a multiple of 4.
 
-use super::SLOT_ADDRESS_BIAS;
 use crate::device::DeviceProfile;
 use crate::memory::leaf::{k32, u32_op, Units, WordMem, WordOps};
 use crate::spirv::builder::FunctionBuilder;
@@ -196,19 +195,9 @@ enum Reach {
     /// making no buffer longer than 2 GiB (`metal2vulkan_runtime::MAX_BUFFER_LENGTH`), so the product is
     /// exact, and no 64-bit shift or multiply scales an index.
     Below,
-    /// From a slot's own device address under the identity domains ([`prepare_direct`]), held
-    /// as that address less [`SLOT_ADDRESS_BIAS`] (2^31): each unit at that base plus its 32-bit
-    /// byte offset plus 2^31, modulo 2^32, zero-extended, in 64-bit integers, then one
-    /// `OpConvertUToPtr` to the unit's block (`NonWritable` for a load of an unwritten slot).
-    /// Every byte of a buffer lies within 2^31 bytes of each bind address in it, the runtime
-    /// making no buffer longer than 2 GiB (`metal2vulkan_runtime::MAX_BUFFER_LENGTH`), so the offset
-    /// read as signed is in `[-2^31, 2^31)`, the biased one is that offset plus 2^31 exactly, and
-    /// the sum is the address plus the offset. A unit index `x + c` with a constant `c` folds
-    /// `c`'s bytes into the bias: `(x + c) * s + 2^31` is `x * s + (c * s + 2^31)` modulo 2^32.
-    /// The bias is one 32-bit add, which a device fuses with the index's shift; the offset is
-    /// zero-extended, which a device splits into a scalar base and a vector offset; no shift of
-    /// the offset in 64 bits and no pointer bitcast. It holds the alignment the binder holds the
-    /// slot's address to (`RuntimeFact::AddressAlignment`).
+    /// From an aligned slot's own device address under the identity domains. Add the 32-bit
+    /// byte displacement as a signed value in 64 bits. Each valid access is within 2 GiB of
+    /// the bind address, so the displacement fits on either side of it.
     Direct(u32),
 }
 
@@ -235,14 +224,8 @@ pub fn prepare_at(fb: &mut FunctionBuilder<'_>, address: Value, m: Value) -> BRe
     })
 }
 
-/// Prepare an access of a static slot at the `u32` displacement `m` from its bind offset, under
-/// the identity domains, from `base` (a `u64`), the slot's own device address less
-/// [`SLOT_ADDRESS_BIAS`], an address the binder holds to a multiple of `held`
-/// (`RuntimeFact::AddressAlignment`): the access is the byte offset `m`, read as signed, from that
-/// address, as a descriptor view's is `m` from its base ([`Reach::Direct`]). Every byte of a
-/// buffer lies within 2^31 bytes of each bind address in it, the runtime making no buffer longer
-/// than 2 GiB (`metal2vulkan_runtime::MAX_BUFFER_LENGTH`), so the offset is exact whatever the slot's
-/// window. Nothing is rounded. The check, where the access takes one, is `emit::prepare`'s.
+/// Prepare an access from the slot's own device address at displacement m. The binder holds
+/// the address to alignment held, so leaves can keep their alignment without rounding the base.
 pub fn prepare_direct(base: Value, m: Value, held: u32) -> PsbAccess {
     PsbAccess {
         mem: PsbMem {
@@ -394,15 +377,10 @@ impl PsbMem {
                 self.place(fb, addr, ty, load)
             }
             Reach::Direct(_) => {
-                let shift = bytes.trailing_zeros();
-                let (x, c) = fb.sum_of(index).unwrap_or((index, 0));
-                let s = k32(fb, shift)?;
-                let at = u32_op(fb, BinOp::ShiftLeftLogical, x, s)?;
-                let bias = (c << shift).wrapping_add(SLOT_ADDRESS_BIAS as u32);
-                let bias = k32(fb, bias)?;
-                let at = u32_op(fb, BinOp::IAdd, at, bias)?;
+                let shift = k32(fb, bytes.trailing_zeros())?;
+                let at = u32_op(fb, BinOp::ShiftLeftLogical, index, shift)?;
                 let u64_ = u64_ty(fb)?;
-                let d = fb.convert(ConvOp::UConvert, at, u64_)?;
+                let d = fb.convert(ConvOp::SConvert, at, u64_)?;
                 let addr = fb.binary(BinOp::IAdd, self.base, d)?;
                 self.place(fb, addr, ty, load)
             }
@@ -491,12 +469,10 @@ impl PsbMem {
                         (u32_op(fb, BinOp::BitwiseAnd, off, mask)?, 4)
                     }
                 };
-                let (x, c) = fb.sum_of(off).unwrap_or((off, 0));
-                let bias = c.wrapping_add(at).wrapping_add(SLOT_ADDRESS_BIAS as u32);
-                let bias = k32(fb, bias)?;
-                let biased = u32_op(fb, BinOp::IAdd, x, bias)?;
+                let at = k32(fb, at)?;
+                let offset = u32_op(fb, BinOp::IAdd, off, at)?;
                 let u64_ = u64_ty(fb)?;
-                let d = fb.convert(ConvOp::UConvert, biased, u64_)?;
+                let d = fb.convert(ConvOp::SConvert, offset, u64_)?;
                 let addr = fb.binary(BinOp::IAdd, self.base, d)?;
                 Ok((self.place(fb, addr, pointee, load)?, align))
             }

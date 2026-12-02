@@ -858,9 +858,8 @@ pub(crate) enum Place {
 
 /// The word a buffer slot's [`FieldValue::BufferAddress`] parameter holds for `address`: the
 /// address less 2^31, as the translator's identity domains read a buffer slot's `SlotGuestBase`
-/// (`docs/API.md`, section 5). A module adds an access's 32-bit byte offset plus 2^31 to the word,
-/// zero-extended, which is the address plus the offset read as signed, and adds 2^31 back where it
-/// reads the address itself.
+/// (`docs/API.md`, section 5). A module restores the address with an explicit carry and adds
+/// the access's sign-extended byte displacement.
 pub(crate) fn address_word(address: u64) -> u64 {
     address.wrapping_sub(1 << 31)
 }
