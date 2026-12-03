@@ -74,24 +74,6 @@ impl Recording {
     }
 }
 
-#[cfg(test)]
-mod recording_tests {
-    use super::Recording;
-
-    #[test]
-    fn host_batches_stage_independently_of_the_metal_recording_window() {
-        let metal = Recording::Metal(2);
-        assert!(metal.has_room(1));
-        for live in [2, 3, 64, 65, 128] {
-            assert!(!metal.has_room(live));
-            assert!(Recording::HostBatch.has_room(live));
-        }
-        let group = crate::submit::GROUP;
-        assert!(Recording::HostBatch.recycle(group - 1));
-        assert!(!Recording::HostBatch.recycle(group));
-    }
-}
-
 impl Device {
     /// `newCommandQueueWithMaxCommandBufferCount:`; `newCommandQueue` is this call with 64.
     ///
@@ -110,6 +92,7 @@ impl Device {
     /// A private FIFO for host copies prepared together and published after their dependencies
     /// have been recorded. Recording must never wait for another member of that transaction to
     /// retire. Committed work follows the ordinary submit thread's ordering and GPU pacing.
+    /// The host owns the lifetime of the batch and the memory held by its recorded copies.
     pub fn new_host_batch_queue(&self) -> CommandQueue {
         self.queue_with_recording(Recording::HostBatch)
     }
@@ -271,5 +254,23 @@ pub(crate) fn next_run(expected: Option<u64>, nanos: u64) -> u64 {
     match expected {
         Some(expected) if nanos < expected => expected - (expected - nanos) / 2,
         _ => nanos.min(u64::MAX - 1),
+    }
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::Recording;
+
+    #[test]
+    fn host_batches_stage_independently_of_the_metal_recording_window() {
+        let metal = Recording::Metal(2);
+        assert!(metal.has_room(1));
+        for live in [2, 3, 64, 65, 128] {
+            assert!(!metal.has_room(live));
+            assert!(Recording::HostBatch.has_room(live));
+        }
+        let group = crate::submit::GROUP;
+        assert!(Recording::HostBatch.recycle(group - 1));
+        assert!(!Recording::HostBatch.recycle(group));
     }
 }
